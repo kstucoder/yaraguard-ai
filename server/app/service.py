@@ -115,7 +115,8 @@ async def ingest(session: AsyncSession, dev: Device, batch: BatchIn, s: Settings
     await session.commit()
 
     active = await has_active_alert(session, dev.id, now)
-    interval = s.alert_interval_s if active else s.default_interval_s
+    chosen = dev.interval_s if dev.interval_s else s.default_interval_s
+    interval = min(chosen, s.alert_interval_s) if active else chosen
     return accepted, new_alerts, interval
 
 

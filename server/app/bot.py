@@ -70,7 +70,14 @@ CHART_IKB = ikb([("6 soat", "g:6"), ("24 soat", "g:24")], [("3 kun", "g:72"), ("
 EXPORT_IKB = ikb([("1 kun", "e:1"), ("7 kun", "e:7"), ("30 kun", "e:30")])
 AI_IKB = ikb([("🤖 Maslahat olish", "ai:go")], [("✍️ Holatimni yozib maslahat olish", "ai:note")])
 STATUS_IKB = ikb([("🤖 AI maslahat", "ai:go"), ("📈 Grafik", "g:24")])
-SETTINGS_IKB = ikb([("🔗 Yana qurilma ulash", "link")], [("❌ Qurilmani uzish", "unlink:ask")])
+INTERVALS = {1: 60, 3: 180, 5: 300, 10: 600}      # daqiqa -> soniya (qurilma 60–3600 s qabul qiladi)
+
+
+def settings_ikb(live: bool, cur_min: int | None) -> InlineKeyboardMarkup:
+    iv = [(("✅ " if cur_min == m else "") + f"{m} daq", f"iv:{m}") for m in INTERVALS]
+    return ikb(iv,
+               [(("🔔 Har o'lchov xabari: yoqiq (o'chirish)" if live else "🔕 Har o'lchov xabari: o'chiq (yoqish)"), "live:toggle")],
+               [("🔗 Yana qurilma ulash", "link")], [("❌ Qurilmani uzish", "unlink:ask")])
 APP_IKB = ikb([("🔄 Yangi kod", "app:code")], [("🔒 Barcha ilovalardan chiqish", "app:logout")])
 UNLINK_CONFIRM = ikb([("Ha, uzilsin", "unlink:yes"), ("Yo'q", "unlink:no")])
 
@@ -496,12 +503,61 @@ async def on_app_logout_cb(c: CallbackQuery) -> None:
     await c.message.answer(f"🔒 {n} ta ilova sessiyasi yopildi." if n else "Faol ilova sessiyasi yo'q.")
 
 
+async def _settings_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    st = get_settings()
+    async with get_sessionmaker()() as s:
+        devs = await devices_of_chat(s, chat_id)
+        live = bool(await s.scalar(select(Subscriber.live).where(Subscriber.chat_id == chat_id).limit(1)))
+    names = ", ".join(d.name for d in devs) if devs else "yo'q"
+    cur = (devs[0].interval_s or st.default_interval_s) if devs else None
+    cur_min = round(cur / 60) if cur else None
+    txt = (f"⚙️ Ulangan qurilma: <b>{names}</b>\n"
+           f"⏱ O'lchov oralig'i: <b>{cur_min} daqiqa</b>\n"
+           f"Qisqa oraliq batareyani tezroq kamaytiradi. Yangi interval qurilma keyingi marta ulanganda qo'llanadi."
+           if devs else f"⚙️ Ulangan qurilma: <b>{names}</b>")
+    return txt, settings_ikb(live, cur_min)
+
+
 @router.message(F.text == B_SETTINGS)
 async def on_settings(m: Message) -> None:
+    txt, kb = await _settings_view(m.chat.id)
+    await m.answer(txt, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("iv:"))
+async def on_interval(c: CallbackQuery) -> None:
+    mins = int(c.data[3:])
+    if mins not in INTERVALS:
+        await c.answer()
+        return
     async with get_sessionmaker()() as s:
-        devs = await devices_of_chat(s, m.chat.id)
-    names = ", ".join(d.name for d in devs) if devs else "yo'q"
-    await m.answer(f"⚙️ Ulangan qurilma: <b>{names}</b>", reply_markup=SETTINGS_IKB)
+        devs = await devices_of_chat(s, c.message.chat.id)
+        if not devs:
+            await c.answer("Avval qurilma ulang", show_alert=True)
+            return
+        for d in devs:
+            d.interval_s = INTERVALS[mins]
+            s.add(d)
+        await s.commit()
+    await c.answer(f"Interval: {mins} daqiqa")
+    txt, kb = await _settings_view(c.message.chat.id)
+    await c.message.edit_text(txt, reply_markup=kb)
+
+
+@router.callback_query(F.data == "live:toggle")
+async def on_live_toggle(c: CallbackQuery) -> None:
+    async with get_sessionmaker()() as s:
+        subs = list(await s.scalars(select(Subscriber).where(Subscriber.chat_id == c.message.chat.id)))
+        if not subs:
+            await c.answer("Avval qurilma ulang", show_alert=True)
+            return
+        new = not bool(subs[0].live)
+        for sub in subs:
+            sub.live = new
+        await s.commit()
+    await c.answer("Yoqildi" if new else "O'chirildi")
+    txt, kb = await _settings_view(c.message.chat.id)
+    await c.message.edit_text(txt, reply_markup=kb)
 
 
 @router.callback_query(F.data == "unlink:ask")
@@ -583,6 +639,28 @@ async def fallback(m: Message) -> None:
 
 
 # =============================== Ogohlantirish yuborish ===============================
+async def notify_live(bot: Bot, device_id: int) -> None:
+    """Har yangi o'lchovda 'Har o'lchov xabari' yoqilgan obunachilarga qisqa Holat yuboradi."""
+    st = get_settings()
+    async with get_sessionmaker()() as s:
+        chats = list(await s.scalars(select(Subscriber.chat_id).where(
+            and_(Subscriber.device_id == device_id, Subscriber.live.is_(True)))))
+        if not chats:
+            return
+        dev = await s.get(Device, device_id)
+        pts = await load_points(s, device_id)
+        last = pts[-1] if pts else None
+        if last is None or dev is None:
+            return
+        base = skin_baseline(pts, st)
+        txt = f"<b>{dev.name}</b>\n" + status_text(last, base, st.tz, dev.battery_mv, dev.last_seen, utcnow())
+    for chat in chats:
+        try:
+            await bot.send_message(chat, txt, disable_notification=True)
+        except Exception as e:
+            log.warning("live %s: %s", chat, e)
+
+
 async def notify_alerts(bot: Bot, device_id: int, device_name: str, alerts: list[Alert]) -> None:
     if not alerts:
         return

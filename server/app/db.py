@@ -8,7 +8,8 @@ import hashlib
 import secrets
 from datetime import datetime, timezone
 
-from sqlalchemy import (BigInteger, DateTime, Float, ForeignKey, Index, Integer, SmallInteger,
+from sqlalchemy.sql import expression
+from sqlalchemy import (Boolean, BigInteger, DateTime, Float, ForeignKey, Index, Integer, SmallInteger,
                         String, Text, UniqueConstraint, select)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -53,6 +54,7 @@ class Device(Base):
     battery_mv: Mapped[int | None] = mapped_column(Integer, nullable=True)
     dropped: Mapped[int | None] = mapped_column(Integer, nullable=True)
     offline_notified: Mapped[int] = mapped_column(SmallInteger, default=0)
+    interval_s: Mapped[int | None] = mapped_column(Integer, nullable=True)   # botdan tanlangan o'lchov oralig'i (None = standart)
 
 
 class Subscriber(Base):
@@ -61,6 +63,7 @@ class Subscriber(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), index=True)
     chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    live: Mapped[bool] = mapped_column(Boolean, default=False, server_default=expression.false())   # har o'lchov xabari
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -124,6 +127,20 @@ async def init_db() -> None:
     get_sessionmaker()
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_add_missing_columns)
+
+
+def _add_missing_columns(sync_conn) -> None:
+    """create_all mavjud jadvalga ustun qo'shmaydi: yangi ustunlarni qo'lda qo'shamiz (bir martalik)."""
+    from sqlalchemy import inspect, text
+    insp = inspect(sync_conn)
+    want = {"devices": [("interval_s", "INTEGER")],
+            "subscribers": [("live", "BOOLEAN DEFAULT FALSE")]}
+    for table, cols in want.items():
+        have = {c["name"] for c in insp.get_columns(table)}
+        for name, ddl in cols:
+            if name not in have:
+                sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 async def dispose_db() -> None:

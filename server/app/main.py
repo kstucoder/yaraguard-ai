@@ -139,6 +139,9 @@ async def measure(batch: BatchIn, background: BackgroundTasks,
     if alerts and bot is not None:
         from .bot import notify_alerts
         background.add_task(notify_alerts, bot, dev.id, dev.name, alerts)
+    if accepted and bot is not None:
+        from .bot import notify_live
+        background.add_task(notify_live, bot, dev.id)
     log.info("qurilma %s: %d/%d qabul, %d ogohlantirish, interval %d s",
              dev.id, accepted, len(batch.readings), len(alerts), interval)
     return {"ok": True, "accepted": accepted, "interval_s": interval,
