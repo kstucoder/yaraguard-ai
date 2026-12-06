@@ -111,3 +111,9 @@ def test_status_fills_last_valid():
     # oddiy holatda o'zgarish yo'q
     p3, st3 = fill_last_valid([good], good)
     assert p3 == good and st3 == {}
+
+
+def test_ago_hozirgina():
+    from app.analysis import _ago
+    assert _ago(0) == "hozirgina" and _ago(0.4) == "hozirgina"
+    assert _ago(10) == "10 daq oldin" and _ago(120) == "2.0 soat oldin"
