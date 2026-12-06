@@ -6,7 +6,7 @@ Keyingi bosqichlar (ma'lumot yig'ilgach): Isolation Forest / LSTM autoenkoder ->
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Sequence
@@ -142,8 +142,39 @@ def analyze(points: Sequence[Point], s: Settings, battery_mv: int | None = None,
     return out
 
 
+def fill_last_valid(pts: list[Point], last: Point | None) -> tuple[Point | None, dict[str, float]]:
+    """Oxirgi o'lchovda yo'q (datchik javob bermagan) ko'rsatkichlar o'rniga eng so'nggi to'g'ri qiymatni oladi.
+
+    Qaytaradi: (to'ldirilgan nuqta, {"skin": yosh_daqiqa, "air": yosh_daqiqa}) — yosh faqat almashtirilganlar uchun.
+    Namlik va havo harorati bitta DHT22 dan keladi, shuning uchun birga almashtiriladi.
+    """
+    stale: dict[str, float] = {}
+    if last is None:
+        return None, stale
+    out = last
+    if last.skin_c is None:
+        prev = next((p for p in reversed(pts) if p.skin_c is not None), None)
+        if prev is not None:
+            out = replace(out, skin_c=prev.skin_c)
+            stale["skin"] = (last.t - prev.t).total_seconds() / 60
+    if last.rh is None:
+        prev = next((p for p in reversed(pts) if p.rh is not None), None)
+        if prev is not None:
+            out = replace(out, rh=prev.rh, air_c=prev.air_c)
+            stale["air"] = (last.t - prev.t).total_seconds() / 60
+    return out, stale
+
+
+def _old(stale: dict[str, float] | None, key: str) -> str:
+    """Almashtirilgan (eski) qiymat uchun qisqa izoh."""
+    if not stale or key not in stale:
+        return ""
+    m = stale[key]
+    return f" · oxirgisi, {m:.0f} daq oldin" if m < 90 else f" · oxirgisi, {m / 60:.1f} soat oldin"
+
+
 def status_text(last: Point | None, base: float | None, tz, battery_mv: int | None,
-                last_seen: datetime | None, now: datetime) -> str:
+                last_seen: datetime | None, now: datetime, stale: dict[str, float] | None = None) -> str:
     if last is None:
         return "Hali ma'lumot kelmagan."
     loc = last.t.replace(tzinfo=timezone.utc).astimezone(tz)
@@ -151,12 +182,12 @@ def status_text(last: Point | None, base: float | None, tz, battery_mv: int | No
     lines = [f"🕒 O'lchov: {loc:%d.%m %H:%M} ({age_min:.0f} daqiqa oldin)"]
     if last.skin_c is not None:
         extra = f" (odatda {base:.1f} °C)" if base is not None else ""
-        lines.append(f"🌡 Teri harorati: {last.skin_c:.1f} °C{extra}")
+        lines.append(f"🌡 Teri harorati: {last.skin_c:.1f} °C{extra}{_old(stale, 'skin')}")
     else:
         lines.append("🌡 Teri harorati: —")
     if last.rh is not None:
         air = f", havo {last.air_c:.1f} °C" if last.air_c is not None else ""
-        lines.append(f"💧 Bog'lam ostida namlik: {last.rh:.0f} %{air}")
+        lines.append(f"💧 Bog'lam ostida namlik: {last.rh:.0f} %{air}{_old(stale, 'air')}")
     else:
         lines.append("💧 Namlik: —")
     el = EL_NAMES.get(last.electrode_state, "noma'lum")

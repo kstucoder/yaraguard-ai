@@ -25,7 +25,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, InlineK
 from sqlalchemy import and_, delete, select
 
 from .advisor import RateLimiter, ask_openai, build_summary, get_ai_limiter
-from .analysis import skin_baseline, status_text
+from .analysis import fill_last_valid, skin_baseline, status_text
 from .charts import render_chart
 from .config import get_settings
 from .db import PAIR_ALPHABET, Alert, Device, Measurement, Subscriber, create_device, get_sessionmaker, utcnow
@@ -161,7 +161,8 @@ async def do_status(chat_id: int, answer: Answer) -> None:
             pts = await load_points(s, d.id)
             last = pts[-1] if pts else await last_point(s, d.id)
             base = skin_baseline(pts, st) if pts else None
-            txt = status_text(last, base, st.tz, d.battery_mv, d.last_seen, utcnow())
+            last, stale = fill_last_valid(pts, last)
+            txt = status_text(last, base, st.tz, d.battery_mv, d.last_seen, utcnow(), stale)
             seen = ""
             if d.last_seen and (utcnow() - d.last_seen) > timedelta(minutes=st.offline_after_min):
                 seen = f"\n📡 Aloqa yo'q: oxirgi marta {_loc(d.last_seen, st.tz):%d.%m %H:%M}"
@@ -653,7 +654,8 @@ async def notify_live(bot: Bot, device_id: int) -> None:
         if last is None or dev is None:
             return
         base = skin_baseline(pts, st)
-        txt = f"<b>{dev.name}</b>\n" + status_text(last, base, st.tz, dev.battery_mv, dev.last_seen, utcnow())
+        last, stale = fill_last_valid(pts, last)
+        txt = f"<b>{dev.name}</b>\n" + status_text(last, base, st.tz, dev.battery_mv, dev.last_seen, utcnow(), stale)
     for chat in chats:
         try:
             await bot.send_message(chat, txt, disable_notification=True)
