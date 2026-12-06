@@ -165,12 +165,21 @@ def fill_last_valid(pts: list[Point], last: Point | None) -> tuple[Point | None,
     return out, stale
 
 
+def _ago(m: float) -> str:
+    """Necha daqiqa oldin; 1 daqiqadan kam bo'lsa 'hozirgina'."""
+    if round(m) < 1:
+        return "hozirgina"
+    if m < 90:
+        return f"{m:.0f} daq oldin"
+    return f"{m / 60:.1f} soat oldin"
+
+
 def _old(stale: dict[str, float] | None, key: str) -> str:
     """Almashtirilgan (eski) qiymat uchun qisqa izoh."""
     if not stale or key not in stale:
         return ""
     m = stale[key]
-    return f" · oxirgisi, {m:.0f} daq oldin" if m < 90 else f" · oxirgisi, {m / 60:.1f} soat oldin"
+    return f" · oxirgisi, {_ago(m)}"
 
 
 def status_text(last: Point | None, base: float | None, tz, battery_mv: int | None,
@@ -179,7 +188,7 @@ def status_text(last: Point | None, base: float | None, tz, battery_mv: int | No
         return "Hali ma'lumot kelmagan."
     loc = last.t.replace(tzinfo=timezone.utc).astimezone(tz)
     age_min = (now - last.t).total_seconds() / 60
-    lines = [f"🕒 O'lchov: {loc:%d.%m %H:%M} ({age_min:.0f} daqiqa oldin)"]
+    lines = [f"🕒 O'lchov: {loc:%d.%m %H:%M} ({_ago(age_min).replace("daq oldin", "daqiqa oldin")})"]
     if last.skin_c is not None:
         extra = f" (odatda {base:.1f} °C)" if base is not None else ""
         lines.append(f"🌡 Teri harorati: {last.skin_c:.1f} °C{extra}{_old(stale, 'skin')}")
